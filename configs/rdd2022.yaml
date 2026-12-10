@@ -1,0 +1,13 @@
+# RDD2022 (Road Damage Dataset 2022) YOLO configuration
+# Place or download the dataset into data/rdd2022/ to fine-tune your own model.
+
+path: ../data/rdd2022
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: D00 - Longitudinal Crack
+  1: D10 - Transverse Crack
+  2: D20 - Alligator Crack
+  3: D40 - Pothole

@@ -1,0 +1,6 @@
+torch
+torchvision
+ultralytics
+opencv-python
+huggingface_hub
+lap
