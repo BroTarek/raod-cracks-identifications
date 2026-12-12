@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import sys
+import tempfile
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -189,16 +191,41 @@ def save_crop(
         cv2.imwrite(str(dest), crop)
 
 
+def has_display() -> bool:
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def build_tracker_config(conf: float) -> Path:
+    """Create a ByteTrack YAML whose thresholds match the requested --conf."""
+    high_thresh = round(min(0.25, max(0.05, conf)), 4)
+    low_thresh = round(max(0.03, high_thresh * 0.5), 4)
+    cfg = (
+        "tracker_type: bytetrack\n"
+        f"track_high_thresh: {high_thresh}\n"
+        f"track_low_thresh: {low_thresh}\n"
+        f"new_track_thresh: {high_thresh}\n"
+        "track_buffer: 30\n"
+        "match_thresh: 0.85\n"
+        "fuse_score: True\n"
+    )
+    cfg_path = Path(tempfile.gettempdir()) / f"bytetrack_road_crack_{int(high_thresh * 10000)}.yaml"
+    cfg_path.write_text(cfg, encoding="utf-8")
+    return cfg_path
+
+
 def analyze_video(
     video_path: Path,
     model: YOLO,
     output_root: Path,
-    conf: float = 0.25,
+    conf: float = 0.15,
     iou: float = 0.45,
     imgsz: int = 640,
     device: str = "auto",
     save_snapshots: bool = True,
     frame_stride: int = 1,
+    show: bool = True,
+    use_tracker: bool = True,
+    roi_top: float = 0.0,
 ) -> dict[str, Any]:
     if not video_path.exists():
         raise FileNotFoundError(f"Video not found: {video_path}")
@@ -235,11 +262,36 @@ def analyze_video(
     fallback_id_counter = 100_000
     last_detections: list[tuple[tuple[int, int, int, int], int, str, float, int]] = []
 
+    roi_top = max(0.0, min(0.8, roi_top))
+    roi_y = int(round(height * roi_top))
+    tracker_cfg = str(build_tracker_config(conf)) if use_tracker else None
+
     print(f"\nAnalyzing: {video_path.name} ({width}x{height} @ {fps:.1f} fps, {total_frames} frames)")
-    print(f"Device: {resolved_device} | conf={conf} | imgsz={imgsz}")
+    print(
+        f"Device: {resolved_device} | conf={conf} | imgsz={imgsz} | "
+        f"tracker={'bytetrack' if use_tracker else 'off'} | "
+        f"roi_top={roi_top:.0%} | live_view={'on' if show else 'off'}"
+    )
     t0 = time.perf_counter()
 
+    win_name = f"Road Crack Detector - {video_path.name}  [Space: Pause | N: Next | Q: Quit]"
+    gui_active = False
+    if show:
+        try:
+            cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
+            max_w = 1280
+            if width > max_w:
+                scale_disp = max_w / width
+                cv2.resizeWindow(win_name, max_w, int(height * scale_disp))
+            else:
+                cv2.resizeWindow(win_name, max(width, 640), max(height, 360))
+            gui_active = True
+        except cv2.error as exc:
+            print(f"Warning: Could not open live display window ({exc}). Continuing headless...")
+            gui_active = False
+
     frame_idx = 0
+    user_quit = False
     try:
         while True:
             ok, frame = cap.read()
@@ -250,16 +302,27 @@ def analyze_video(
             raw_frame = frame.copy() if save_snapshots else frame
 
             if frame_idx % frame_stride == 0:
-                results = model.track(
-                    source=frame,
-                    persist=True,
-                    tracker="bytetrack.yaml",
-                    conf=conf,
-                    iou=iou,
-                    imgsz=imgsz,
-                    device=resolved_device,
-                    verbose=False,
-                )
+                infer_frame = frame[roi_y:, :] if roi_y > 0 else frame
+                if use_tracker:
+                    results = model.track(
+                        source=infer_frame,
+                        persist=True,
+                        tracker=tracker_cfg,
+                        conf=conf,
+                        iou=iou,
+                        imgsz=imgsz,
+                        device=resolved_device,
+                        verbose=False,
+                    )
+                else:
+                    results = model.predict(
+                        source=infer_frame,
+                        conf=conf,
+                        iou=iou,
+                        imgsz=imgsz,
+                        device=resolved_device,
+                        verbose=False,
+                    )
                 result = results[0]
                 names = result.names
                 last_detections = []
@@ -270,12 +333,15 @@ def analyze_video(
                     clss = result.boxes.cls.cpu().numpy().astype(int)
                     ids = (
                         result.boxes.id.cpu().numpy().astype(int)
-                        if result.boxes.id is not None
+                        if (use_tracker and result.boxes.id is not None)
                         else [None] * len(boxes_xyxy)
                     )
 
                     for box, score, cls_id, tid in zip(boxes_xyxy, confs, clss, ids):
                         x1, y1, x2, y2 = [int(round(v)) for v in box]
+                        if roi_y > 0:
+                            y1 += roi_y
+                            y2 += roi_y
                         x1, y1 = max(0, x1), max(0, y1)
                         x2, y2 = min(width - 1, x2), min(height - 1, y2)
 
@@ -327,8 +393,11 @@ def analyze_video(
                                     save_crop(raw_frame, (x1, y1, x2, y2), snap_file)
                                     tr.snapshot_path = str(snap_file.relative_to(video_out_dir))
 
+            if roi_y > 0:
+                cv2.line(frame, (0, roi_y), (width, roi_y), (80, 220, 255), 1, cv2.LINE_AA)
+
             for bbox, cls_id, label, score, track_id in last_detections:
-                draw_detection_box(frame, bbox, label, score, track_id, color_for_class(cls_id))
+                draw_detection_box(frame, bbox, label, score, track_id if use_tracker else None, color_for_class(cls_id))
 
             draw_hud(
                 frame=frame,
@@ -342,6 +411,34 @@ def analyze_video(
             writer.write(frame)
             frame_idx += 1
 
+            if gui_active:
+                cv2.imshow(win_name, frame)
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord(" "):
+                    paused = True
+                    while paused:
+                        key = cv2.waitKey(30) & 0xFF
+                        if key == ord(" "):
+                            paused = False
+                        elif key in (ord("q"), 27):
+                            user_quit = True
+                            paused = False
+                        elif key == ord("n"):
+                            paused = False
+                        elif cv2.getWindowProperty(win_name, cv2.WND_PROP_VISIBLE) < 1:
+                            user_quit = True
+                            paused = False
+                    if user_quit or key == ord("n"):
+                        break
+                elif key in (ord("q"), 27):
+                    user_quit = True
+                    break
+                elif key == ord("n"):
+                    break
+                elif cv2.getWindowProperty(win_name, cv2.WND_PROP_VISIBLE) < 1:
+                    user_quit = True
+                    break
+
             if total_frames > 0 and (frame_idx % max(1, int(fps * 2)) == 0 or frame_idx == total_frames):
                 pct = 100.0 * frame_idx / total_frames
                 print(
@@ -353,6 +450,12 @@ def analyze_video(
     finally:
         cap.release()
         writer.release()
+        if gui_active:
+            try:
+                cv2.destroyWindow(win_name)
+                cv2.waitKey(1)
+            except cv2.error:
+                pass
 
     elapsed = time.perf_counter() - t0
     print()
@@ -371,6 +474,7 @@ def analyze_video(
         "processing_fps": round(frame_idx / elapsed, 2) if elapsed > 0 else 0.0,
         "total_unique_cracks": len(sorted_tracks),
         "counts_by_class": counts_by_class,
+        "stopped_by_user": user_quit,
         "detections": [
             {
                 "track_id": t.track_id,
@@ -455,7 +559,7 @@ def main() -> int:
         default=DEFAULT_OUTPUT_DIR,
         help=f"Output directory (default: {DEFAULT_OUTPUT_DIR})",
     )
-    parser.add_argument("--conf", type=float, default=0.25, help="Confidence threshold (default: 0.25)")
+    parser.add_argument("--conf", type=float, default=0.15, help="Confidence threshold (default: 0.15)")
     parser.add_argument("--iou", type=float, default=0.45, help="NMS IoU threshold (default: 0.45)")
     parser.add_argument("--imgsz", type=int, default=640, help="Inference image size (default: 640)")
     parser.add_argument(
@@ -470,11 +574,34 @@ def main() -> int:
         help="Run detection every N frames for faster processing (default: 1)",
     )
     parser.add_argument(
+        "--roi-top",
+        type=float,
+        default=0.0,
+        help="Ignore top fraction of the frame (0.0-0.8), e.g. 0.35 to crop out sky/horizon (default: 0.0)",
+    )
+    parser.add_argument(
+        "--no-track",
+        action="store_true",
+        help="Run raw frame-by-frame detection without ByteTrack filtering (higher recall for brief cracks).",
+    )
+    parser.add_argument(
         "--no-snapshots",
         action="store_true",
         help="Disable saving cropped crack snapshot images.",
     )
+    parser.add_argument(
+        "--show",
+        action="store_true",
+        help="Force-enable live video preview window while detecting cracks.",
+    )
+    parser.add_argument(
+        "--no-show",
+        action="store_true",
+        help="Run headless without opening a live video preview window.",
+    )
     args = parser.parse_args()
+
+    show_live = True if args.show else (not args.no_show and has_display())
 
     if not args.weights.exists():
         print(f"Weights not found at {args.weights}. Downloading pretrained road crack weights...")
@@ -494,7 +621,7 @@ def main() -> int:
     model = YOLO(str(args.weights))
 
     for video_path in videos:
-        analyze_video(
+        report = analyze_video(
             video_path=video_path,
             model=model,
             output_root=args.output,
@@ -504,7 +631,13 @@ def main() -> int:
             device=args.device,
             save_snapshots=not args.no_snapshots,
             frame_stride=max(1, args.stride),
+            show=show_live,
+            use_tracker=not args.no_track,
+            roi_top=args.roi_top,
         )
+        if report.get("stopped_by_user"):
+            print("Stopped by user.")
+            break
 
     return 0
 
