@@ -10,12 +10,12 @@ from pathlib import Path
 from huggingface_hub import HfApi, hf_hub_download
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_OUTPUT = PROJECT_ROOT / "weights" / "road_crack_best.pt"
+DEFAULT_OUTPUT = PROJECT_ROOT / "weights" / "yolo12s_rdd2022.pt"
 
 # Ordered list of candidate public Hugging Face repos with RDD2022-trained YOLO weights.
 CANDIDATE_REPOS = [
+    "rezzzq/yolo12s-road-damage-rdd2022",
     "dronefreak/rdd2022-yolov8m",
-    "nsr51324/Road_Damage_Object_Detection",
 ]
 
 

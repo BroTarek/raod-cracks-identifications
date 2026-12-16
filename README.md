@@ -1,55 +1,55 @@
-# Road Crack Video Detection
+# Road Defect Frame Extractor
 
-A computer vision pipeline that analyzes road videos frame-by-frame, detects and tracks road cracks using **YOLO + ByteTrack**, and outputs an annotated video along with structured inspection reports and crack snapshots.
+Extracts fixed-rate frames (**2 frames/sec** by default) from road videos and runs **YOLO** (RDD2022) to report whether each frame contains a defect, its type, confidence `%`, and damaged area `%`.
 
 ## Project Structure
 
 ```text
 /home/dabbaa/ai/
-├── input_videos/         # <-- Drop your test videos here (.mp4, .mov, .avi, .mkv)
-├── output/               # Annotated videos, JSON/CSV reports, and crack snapshots
+├── input_videos/         # Drop input videos here (.mp4, .mov, .avi, .mkv)
+├── output/               # Per-video frames/ + report.json
 ├── weights/              # Pretrained & custom YOLO weights (.pt)
 ├── configs/
 │   └── rdd2022.yaml      # Dataset config for RDD2022 fine-tuning
 ├── src/
-│   ├── analyze_video.py  # Core video detection, ByteTrack tracking, HUD & reporting
-│   ├── download_weights.py # Downloads pretrained RDD2022 road crack weights
-│   └── train.py          # Fine-tuning script (tuned for 6 GB VRAM)
-├── analyze.py            # Top-level entry point
-├── run.sh                # Convenience launcher using .venv
+│   ├── extract_frames.py # Core 2-fps frame extraction & per-frame defect reporting
+│   ├── download_weights.py # Downloads pretrained RDD2022 YOLO weights
+│   └── train.py          # Fine-tuning script
+├── run.sh                # Main launcher using .venv
 └── requirements.txt
 ```
 
 ## Quick Start
 
-1. **Drop your test video(s)** into `input_videos/` (for example, `input_videos/road_test.mp4`).
-2. **Run the analyzer**:
+1. **Drop your video(s)** into `input_videos/`.
+2. **Run the extractor**:
    ```bash
    ./run.sh
    ```
-   Or analyze a specific video / tweak settings:
+   Or target a specific video / customize options:
    ```bash
-   ./run.sh input_videos/road_test.mp4 --conf 0.30 --imgsz 640
+   ./run.sh input_videos/vid_1.mp4 --sample-fps 2 --conf 0.15 --imgsz 960
    ```
-3. **Check the results** in `output/<video_name>/`:
-   - `<video_name>_annotated.mp4` — Video with bounding boxes, track IDs, crack types, confidence scores, and a live HUD counter.
-   - `report.json` — Summary counts + per-crack timeline (first/last seen timestamp, peak confidence, bounding box).
-   - `detections.csv` — Spreadsheet-friendly table of every unique crack detected.
-   - `snapshots/` — Cropped image of each detected crack at its clearest frame.
+3. **Check the output** in `output/<video_name>/`:
+   - `frames/` — Sampled frame images (`frame_0001_00m00.0s.jpg`, …) with boxes, defect type, confidence `%`, area `%`, and a status banner (pass `--raw-frames` for unannotated frames).
+   - `report.json` — Summary stats plus a per-frame array with `has_defect`, `defect_count`, `max_confidence_pct`, `total_defect_area_pct`, and `defects[]`.
 
 ## Detected Damage Classes (RDD2022)
 
-- **D00 — Longitudinal Crack**
-- **D10 — Transverse Crack**
-- **D20 — Alligator Crack**
-- **D40 — Pothole**
+- **D00** — Longitudinal Crack
+- **D10** — Transverse Crack
+- **D20** — Alligator Crack
+- **D40** — Pothole
+- **Repair** — Road Repair
 
 ## Useful Options
 
-- `--conf 0.25` — Lower (e.g. `0.15`) to catch faint cracks, raise (e.g. `0.40`) to reduce false positives.
-- `--stride 2` — Run detection every 2nd frame for faster processing on long videos.
-- `--weights weights/road_crack_custom.pt` — Use your own fine-tuned weights.
-- `--device cpu` — Force CPU if needed (defaults to CUDA GPU automatically).
+- `--sample-fps 2` — Frames extracted per second of video (e.g., 20s → 40 frames).
+- `--conf 0.15` — Lower to catch fainter cracks, raise to reduce false positives.
+- `--imgsz 960` — Inference resolution (`640` is faster; `960` catches thinner cracks).
+- `--roi-top 0.30` — Ignore top fraction of frame (e.g. sky/horizon).
+- `--raw-frames` — Save clean original frames without drawn overlays.
+- `--weights weights/road_crack_custom.pt` — Use custom fine-tuned weights.
 
 ## Fine-Tuning on Your Own Data
 
@@ -58,5 +58,3 @@ Place your YOLO-format dataset in `data/rdd2022/` (matching `configs/rdd2022.yam
 ```bash
 .venv/bin/python src/train.py --data configs/rdd2022.yaml --epochs 50 --batch 8
 ```
-
-The best checkpoint is automatically saved to `weights/road_crack_custom.pt`.

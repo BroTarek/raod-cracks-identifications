@@ -3,3 +3,8 @@
 __pycache__
 .vscode
 .claude
+input_videos
+output
+weights
+
+
